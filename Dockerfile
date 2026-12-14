@@ -1,7 +1,5 @@
 FROM debian:trixie-slim
 
-ARG WWWGROUP
-
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=America/Sao_Paulo
 ENV COMPOSER_ALLOW_SUPERUSER=1
@@ -23,10 +21,21 @@ RUN apt-get update && apt-get upgrade -y \
        php8.5-ldap \
        php8.5-msgpack php8.5-igbinary php8.5-redis php8.5-swoole \
        php8.5-memcached php8.5-pcov php8.5-imagick \
-    # && usermod -u 1000 www-data \
-    && curl -sLS https://getcomposer.org/installer | php -- --install-dir=/usr/bin/ --filename=composer \
+    && curl -fsSL https://getcomposer.org/installer -o /tmp/composer-setup.php \
+    && curl -fsSL https://composer.github.io/installer.sig -o /tmp/composer-setup.sha384 \
+    && php -r 'if (!hash_equals(trim(file_get_contents("/tmp/composer-setup.sha384")), hash_file("sha384", "/tmp/composer-setup.php"))) { fwrite(STDERR, "Composer installer checksum mismatch\n"); exit(1); }' \
+    && php /tmp/composer-setup.php --2 --install-dir=/usr/bin --filename=composer \
     && apt-get -y autoremove \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
+# Consumers may override PHP limits and pool settings in their own images.
+RUN mkdir -p /run/php \
+    && sed -i 's|^listen = .*|listen = 9000|' /etc/php/8.5/fpm/pool.d/www.conf \
+    && sed -i 's|^;*listen.allowed_clients = .*|;listen.allowed_clients = 127.0.0.1|' /etc/php/8.5/fpm/pool.d/www.conf
+
+WORKDIR /var/www/html
+
 EXPOSE 9000
+
+CMD ["/usr/sbin/php-fpm8.5", "--nodaemonize"]

@@ -1,0 +1,7 @@
+.env
+.env.*
+auth.json
+*.key
+*.pem
+__pycache__/
+.idea/
