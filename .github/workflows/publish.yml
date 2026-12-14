@@ -1,0 +1,97 @@
+name: Build and publish shared PHP-FPM
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - scripts/**
+      - .github/workflows/publish.yml
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '8.5-trixie-r1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-php-fpm
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Resolve image name and version
+        id: image
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/$owner/php-fpm"
+          version="${REQUESTED_VERSION:-check-$GITHUB_SHA}"
+          printf 'name=%s\nversion=%s\nref=%s:%s\n' "$image" "$version" "$image" "$version" >> "$GITHUB_OUTPUT"
+      - name: Refuse overwriting a published version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_VERSION: ${{ inputs.version }}
+        run: python3 scripts/check-version.py
+      - name: Build once for testing and publication
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          pull: true
+          no-cache: true
+          platforms: linux/amd64
+          provenance: false
+          tags: ${{ steps.image.outputs.ref }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.description=Shared PHP 8.5 CLI/FPM runtime with Composer and PCOV
+      - name: Verify PHP, extensions, Composer and FPM
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: bash scripts/smoke-test.sh "$IMAGE"
+      - uses: docker/login-action@v3
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Recheck version and publish the tested image
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_VERSION: ${{ inputs.version }}
+          IMAGE: ${{ steps.image.outputs.ref }}
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check-version.py
+          docker push "$IMAGE"
+          pinned=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" | awk -v prefix="$IMAGE_NAME@sha256:" 'index($0, prefix) == 1 {print; exit}')
+          [[ "$pinned" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
+          {
+            printf 'Published `%s`\n\n' "$IMAGE"
+            printf 'Configure repository variable `PHP_BASE_IMAGE` in each consumer:\n\n'
+            printf '```text\n%s\n```\n' "$pinned"
+          } >> "$GITHUB_STEP_SUMMARY"
